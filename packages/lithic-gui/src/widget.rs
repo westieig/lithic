@@ -29,6 +29,9 @@ use iced::{
 };
 use lithic_icons::{self as icon, Icon};
 
+mod picker;
+pub use picker::{PickerOption, picker};
+
 use crate::{
   i18n::t,
   style::{self, Kind, Tone},

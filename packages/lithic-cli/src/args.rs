@@ -524,7 +524,8 @@ pub enum GameCommand {
   List,
   /// Versions that can be installed
   Available {
-    /// Include release candidates and pre-releases
+    /// Include release candidates and pre-releases (also follows
+    /// `game.show_unstable`)
     #[pound(long)]
     unstable: bool,
     #[pound(long, default = "20")]

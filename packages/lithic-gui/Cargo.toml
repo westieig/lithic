@@ -25,6 +25,7 @@ iced = { workspace = true, features = [
   "markdown",
   "svg",
   "sipper",
+  "advanced",
 ] }
 image = { workspace = true, features = [ "png", "jpeg", "gif", "webp" ] }
 jiff = { workspace = true }

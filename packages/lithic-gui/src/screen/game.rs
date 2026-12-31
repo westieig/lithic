@@ -34,7 +34,6 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub struct State {
-  show_unstable:  bool,
   selected:       Option<String>,
   add_version:    String,
   add_path:       Option<PathBuf>,
@@ -72,7 +71,9 @@ impl State {
     shared: &mut Shared,
   ) -> Task<AppMessage> {
     match message {
-      Message::ShowUnstable(on) => self.show_unstable = on,
+      Message::ShowUnstable(on) => {
+        return shared.set_show_unstable(on);
+      },
       Message::Select(v) => self.selected = Some(v),
       Message::Install => {
         let Some(version) = self.selected.take() else {
@@ -284,20 +285,45 @@ impl State {
     let Some(platform) = Platform::host_client() else {
       return widget::notice(text(t("games-unsupported-os")), Tone::Warn);
     };
-    let versions: Vec<String> = manifest
+    let show_unstable = shared.settings.game.show_unstable;
+    let versions: Vec<widget::PickerOption<String>> = manifest
       .releases
       .iter()
-      .filter(|r| self.show_unstable || !r.is_prerelease())
-      .filter(|r| r.artifacts.contains_key(&platform))
+      .filter(|r| show_unstable || !r.is_prerelease())
       .filter(|r| !shared.installs.iter().any(|i| i.version == r.version))
-      .map(|r| r.version.clone())
+      .map(|r| {
+        let option =
+          widget::PickerOption::new(r.version.clone(), r.version.clone());
+        if r.install_artifact(platform).is_some() {
+          option
+        } else {
+          option.disabled(t1("games-no-build", "version", r.version.clone()))
+        }
+      })
       .collect();
-    let size = self.selected.as_ref().and_then(|v| {
+    let chosen = self.selected.as_ref().and_then(|v| {
       manifest
         .release(v)
-        .and_then(|r| r.artifacts.get(&platform))
-        .and_then(|a| a.size.clone())
+        .and_then(|r| r.install_artifact(platform))
     });
+    let size = chosen.as_ref().and_then(|c| c.artifact.size.clone());
+    let rosetta = chosen.as_ref().is_some_and(|c| !c.native);
+    let meta: Option<Element<Message>> = if size.is_some() || rosetta {
+      let mut meta = row![].spacing(8).align_y(Center);
+      if let Some(size) = size {
+        meta = meta.push(
+          text(t1("games-download-size", "size", size))
+            .size(12)
+            .style(style::muted),
+        );
+      }
+      if rosetta {
+        meta = meta.push(widget::badge(t("games-rosetta"), Tone::Neutral));
+      }
+      Some(meta.into())
+    } else {
+      None
+    };
     let busy = self
       .selected
       .as_ref()
@@ -311,13 +337,13 @@ impl State {
             Some(t("games-install-hint"))
           ),
           space::horizontal(),
-          toggler(self.show_unstable)
-            .label(t("games-show-unstable"))
+          toggler(shared.settings.game.show_unstable)
+            .label(t("show-prereleases"))
             .on_toggle(Message::ShowUnstable),
         ]
         .align_y(Center),
         row![
-          widget::select(versions, self.selected.clone(), Message::Select)
+          widget::picker(versions, self.selected.clone(), Message::Select)
             .placeholder(t("games-pick-version"))
             .width(220),
           widget::action(
@@ -330,12 +356,7 @@ impl State {
         .spacing(12)
         .align_y(Center),
       ]
-      .extend(size.map(|s| {
-        text(t1("games-download-size", "size", s))
-          .size(12)
-          .style(style::muted)
-          .into()
-      }))
+      .extend(meta)
       .spacing(12),
     )
     .into()

@@ -18,6 +18,7 @@ pub async fn run(ctx: &Ctx, cmd: GameCommand) -> Result {
   match cmd {
     GameCommand::List => list(ctx),
     GameCommand::Available { unstable, limit } => {
+      let unstable = unstable || ctx.lithic.settings()?.game.show_unstable;
       let manifest = ctx.lithic.game_manifest(Freshness::Cached).await?;
       let installed = ctx.lithic.game_installs()?;
       let host = Platform::host_client();
@@ -33,7 +34,20 @@ pub async fn run(ctx: &Ctx, cmd: GameCommand) -> Result {
       let mut table = ctx.ui.table();
       table.set_header(vec!["Version", "Channel", "Size", "Installed"]);
       for r in releases {
-        let artifact = host.and_then(|p| r.artifacts.get(&p));
+        let artifact = host.and_then(|p| r.install_artifact(p));
+        let size = artifact
+          .as_ref()
+          .and_then(|a| a.artifact.size.as_deref())
+          .map_or_else(
+            || "no build for this system".to_string(),
+            |size| {
+              if artifact.as_ref().is_some_and(|a| !a.native) {
+                format!("{size} (Rosetta)")
+              } else {
+                size.to_string()
+              }
+            },
+          );
         table.add_row(vec![
           Cell::new(&r.version),
           Cell::new(if r.is_prerelease() {
@@ -41,11 +55,7 @@ pub async fn run(ctx: &Ctx, cmd: GameCommand) -> Result {
           } else {
             "stable"
           }),
-          Cell::new(
-            artifact
-              .and_then(|a| a.size.as_deref())
-              .unwrap_or("no build for this system"),
-          ),
+          Cell::new(size),
           Cell::new(if installed.iter().any(|i| i.version == r.version) {
             "yes"
           } else {

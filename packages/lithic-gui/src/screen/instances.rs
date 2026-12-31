@@ -5,11 +5,11 @@ use iced::{
   Element,
   Fill,
   Task,
-  widget::{button, column, row, scrollable, text},
+  widget::{button, column, row, scrollable, text, toggler},
 };
 use lithic_core::{
   Instance,
-  game::{launchable, needs_download},
+  game::{Platform, launchable, needs_download},
   instance::{InstanceSort, NewInstance},
   mods::InstallOptions,
   paths::stock_game_data_dirs,
@@ -30,6 +30,11 @@ use crate::{
 pub struct GameChoice {
   pub version:   String,
   pub installed: bool,
+  /// Whether this version can be selected and installed on this computer.
+  pub available: bool,
+  /// Whether this version uses an Intel build through Rosetta on Apple
+  /// Silicon.
+  pub rosetta:   bool,
 }
 
 impl fmt::Display for GameChoice {
@@ -47,7 +52,9 @@ impl fmt::Display for GameChoice {
 }
 
 /// Installed versions first, then the stable releases that can be installed.
+/// Pre-releases follow the shared "Show pre-releases" setting.
 pub fn game_choices(shared: &Shared) -> Vec<GameChoice> {
+  let host = Platform::host_client();
   let mut out: Vec<GameChoice> = shared
     .installs
     .iter()
@@ -55,26 +62,50 @@ pub fn game_choices(shared: &Shared) -> Vec<GameChoice> {
       GameChoice {
         version:   i.version.clone(),
         installed: i.is_available(),
+        available: true,
+        rosetta:   false,
       }
     })
     .collect();
   if let Some(manifest) = &shared.manifest {
+    let show_unstable = shared.settings.game.show_unstable;
     out.extend(
       manifest
         .releases
         .iter()
-        .filter(|r| !r.is_prerelease())
+        .filter(|r| show_unstable || !r.is_prerelease())
         .filter(|r| !shared.installs.iter().any(|i| i.version == r.version))
         .take(12)
         .map(|r| {
+          let artifact = host.and_then(|p| r.install_artifact(p));
           GameChoice {
             version:   r.version.clone(),
             installed: false,
+            available: artifact.is_some(),
+            rosetta:   artifact.is_some_and(|a| !a.native),
           }
         }),
     );
   }
   out
+}
+
+/// The version menu used when creating or editing an instance.
+pub fn version_options(
+  shared: &Shared,
+) -> Vec<widget::PickerOption<GameChoice>> {
+  game_choices(shared)
+    .into_iter()
+    .map(|choice| {
+      let option =
+        widget::PickerOption::new(choice.clone(), choice.to_string());
+      if choice.available {
+        option
+      } else {
+        option.disabled(t1("games-no-build", "version", choice.version))
+      }
+    })
+    .collect()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -142,6 +173,7 @@ pub enum Message {
   PreferencesSaved(Result<(), String>),
   OpenAdopt(PathBuf),
   CloseCreate,
+  ShowUnstable(bool),
   Name(String),
   CreateGroup(String),
   Game(GameChoice),
@@ -203,8 +235,16 @@ impl State {
           Task::done(AppMessage::Reload),
         ]);
       },
+      Message::ShowUnstable(on) => {
+        return shared.set_show_unstable(on);
+      },
       Message::OpenCreate => {
-        let game = game_choices(shared).into_iter().next();
+        let choices = game_choices(shared);
+        let game = choices
+          .iter()
+          .find(|c| c.available)
+          .cloned()
+          .or_else(|| choices.into_iter().next());
         self.create = Some(CreateForm {
           game,
           ..CreateForm::default()
@@ -564,7 +604,7 @@ fn create_dialog<'a>(
   form: &'a CreateForm,
   shared: &'a Shared,
 ) -> Element<'a, Message> {
-  let choices = game_choices(shared);
+  let choices = version_options(shared);
   let data_label = form
     .data_dir
     .as_ref()
@@ -615,8 +655,26 @@ fn create_dialog<'a>(
     ),
     widget::field(
       t("instances-game-version"),
-      widget::select(choices, form.game.clone(), Message::Game)
-        .placeholder(t("instances-pick-game")),
+      {
+        let mut options = row![
+          toggler(shared.settings.game.show_unstable)
+            .label(t("show-prereleases"))
+            .on_toggle(Message::ShowUnstable),
+        ]
+        .spacing(12)
+        .align_y(Center);
+        if form.game.as_ref().is_some_and(|g| g.rosetta) {
+          options =
+            options.push(widget::badge(t("games-rosetta"), Tone::Neutral));
+        }
+        column![
+          widget::picker(choices, form.game.clone(), Message::Game)
+            .placeholder(t("instances-pick-game"))
+            .width(Fill),
+          options,
+        ]
+        .spacing(6)
+      },
       game_hint
     ),
     widget::field(
@@ -704,12 +762,17 @@ mod tests {
       path:    game,
       managed: true,
     });
-    let manifest = Manifest::parse(
-         r#"{"1.22.7": {"linux": {"filename": "a", "urls": {"cdn": "u"}}},
-             "1.21.5": {"linux": {"filename": "b", "urls": {"cdn": "u"}}},
-             "1.22.8-rc.1": {"linux": {"filename": "c", "urls": {"cdn": "u"}}}}"#,
-      )
-      .unwrap();
+    let platform = if cfg!(target_os = "macos") {
+      "mac-arm64"
+    } else {
+      "linux"
+    };
+    let manifest = Manifest::parse(&format!(
+      r#"{{"1.22.7": {{"{platform}": {{"filename": "a", "urls": {{"cdn": "u"}}}}}},
+             "1.21.5": {{"{platform}": {{"filename": "b", "urls": {{"cdn": "u"}}}}}},
+             "1.22.8-rc.1": {{"{platform}": {{"filename": "c", "urls": {{"cdn": "u"}}}}}}}}"#
+    ))
+    .unwrap();
     shared.manifest = Some(manifest);
     let choices = game_choices(&shared);
     let versions: Vec<(&str, bool)> = choices
@@ -718,9 +781,53 @@ mod tests {
       .collect();
     assert_eq!(versions, [("1.21.5", true), ("1.22.7", false)]);
 
+    shared.settings.game.show_unstable = true;
+    let choices = game_choices(&shared);
+    assert!(choices.iter().any(|c| c.version == "1.22.8-rc.1"));
+
     fs::remove_file(executable).unwrap();
     let choices = game_choices(&shared);
     assert_eq!(choices[0].version, "1.21.5");
     assert!(!choices[0].installed);
+  }
+
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  #[test]
+  fn intel_only_versions_are_available_via_rosetta() {
+    let (_d, mut shared) = shared();
+    shared.settings.game.show_unstable = true;
+    shared.manifest = Some(
+      Manifest::parse(
+        r#"{"1.22.0-rc.10": {"mac-x64": {"filename": "vs.tar.gz", "urls": {"cdn": "u"}}},
+            "1.23.0-rc.1": {"mac-arm64dmg": {"filename": "vs.dmg", "urls": {"cdn": "u"}}},
+            "1.24.0-rc.1": {"linux": {"filename": "vs.tar.gz", "urls": {"cdn": "u"}}}}"#,
+      )
+      .unwrap(),
+    );
+    let choices = game_choices(&shared);
+    let intel = choices
+      .iter()
+      .find(|c| c.version == "1.22.0-rc.10")
+      .unwrap();
+    assert!(intel.available);
+    assert!(intel.rosetta);
+    let native = choices.iter().find(|c| c.version == "1.23.0-rc.1").unwrap();
+    assert!(native.available);
+    assert!(!native.rosetta);
+    let missing = choices.iter().find(|c| c.version == "1.24.0-rc.1").unwrap();
+    assert!(!missing.available);
+    let options = version_options(&shared);
+    let intel_option = options
+      .iter()
+      .find(|o| o.value.version == "1.22.0-rc.10")
+      .unwrap();
+    assert!(intel_option.enabled);
+    assert_eq!(intel_option.label, "1.22.0-rc.10 (will be installed)");
+    let missing_option = options
+      .iter()
+      .find(|o| o.value.version == "1.24.0-rc.1")
+      .unwrap();
+    assert!(!missing_option.enabled);
+    assert_eq!(missing_option.label, "1.24.0-rc.1 (no build)");
   }
 }

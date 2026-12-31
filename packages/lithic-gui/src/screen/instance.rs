@@ -50,7 +50,7 @@ use super::{
   format_size,
   format_time,
   installable_fix,
-  instances::{GameChoice, game_choices},
+  instances::{GameChoice, version_options},
 };
 use crate::{
   app::{Message as AppMessage, OpKind, Outcome, Page, Shared, Summary},
@@ -157,6 +157,8 @@ impl Form {
           .installs
           .iter()
           .any(|i| i.version == *v && i.is_available()),
+        available: true,
+        rosetta:   false,
       }
     });
     let env = instance
@@ -335,6 +337,7 @@ pub enum Message {
   FormGroup(String),
   FormNotes(text_editor::Action),
   FormGame(GameChoice),
+  FormShowUnstable(bool),
   FormAccount(AccountChoice),
   FormArgs(String),
   FormEnv(text_editor::Action),
@@ -893,6 +896,9 @@ impl State {
         }
       },
       Message::FormGame(g) => self.edit(|f| f.game = Some(g)),
+      Message::FormShowUnstable(on) => {
+        return shared.set_show_unstable(on);
+      },
       Message::FormAccount(a) => self.edit(|f| f.account = Some(a)),
       Message::FormArgs(v) => self.edit(|f| f.args = v),
       Message::FormWrapper(v) => self.edit(|f| f.wrapper = v),
@@ -1731,9 +1737,30 @@ impl State {
       ),
       widget::field(
         t("instances-game-version"),
-        widget::select(game_choices(shared), f.game.clone(), Message::FormGame)
-          .placeholder(t("instances-pick-game"))
-          .width(Fill),
+        {
+          let mut options = row![
+            toggler(shared.settings.game.show_unstable)
+              .label(t("show-prereleases"))
+              .on_toggle(Message::FormShowUnstable),
+          ]
+          .spacing(12)
+          .align_y(Center);
+          if f.game.as_ref().is_some_and(|g| g.rosetta) {
+            options =
+              options.push(widget::badge(t("games-rosetta"), Tone::Neutral));
+          }
+          column![
+            widget::picker(
+              version_options(shared),
+              f.game.clone(),
+              Message::FormGame
+            )
+            .placeholder(t("instances-pick-game"))
+            .width(Fill),
+            options,
+          ]
+          .spacing(6)
+        },
         None
       ),
       widget::field(
